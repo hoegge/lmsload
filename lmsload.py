@@ -6,10 +6,13 @@ A terminal UI to browse, load, and unload models from a local LM Studio server.
 
 Controls:
   Up/Down / k/j   Scroll model list
+  PgUp/PgDn       Page through the model list
   Enter           Load the selected model (ignored if already loaded)
   Double-click    Load / unload the clicked model (single click selects)
+  Scroll wheel    Move selection up/down
   /               Live search models
   s               Toggle sort (name/size)
+  r               Refresh model list from server
   o               Server options (switch/add/delete servers)
   u               Unload the selected model
   q / Esc         Quit
@@ -382,7 +385,7 @@ def main(stdscr, host):
     except AttributeError:  # Python < 3.9
         pass
 
-    help_line = "[/] Search  [s] Sort  [o] Servers  [Up/Down] Scroll  [Enter] Load  [u] Unload  [q/Esc] Quit"
+    help_line = "[/] Search [s] Sort [r] Refresh [o] Servers [Enter] Load [u] Unload [q] Quit"
 
     models = []
     selected = 0
@@ -497,6 +500,14 @@ def main(stdscr, host):
                             stdscr.addnstr(row, col, f" {cap_label}", w - col)
                             stdscr.attroff(curses.color_pair(cp) | curses.A_BOLD)
                         col += len(cap_label) + 2
+            else:
+                hint = ""
+                if not models:
+                    hint = "No models found on server"
+                elif search_query:
+                    hint = "No models match your search"
+                if hint and not (status_msg and time.time() - status_time < 3):
+                    stdscr.addnstr(list_start, 1, hint, w - 3)
 
         # Status / help line
         if status_msg and (time.time() - status_time < 3):
@@ -549,6 +560,10 @@ def main(stdscr, host):
             return
         model_name = format_model_name(target)
         instance_id = instances[0].get("id")
+        if len(instances) > 1:
+            done_msg = f"Unloaded one of {len(instances)} loaded instances of {model_name}"
+        else:
+            done_msg = f"Unloaded {model_name}"
         loading = True
         status_msg = f"Unloading {model_name}..."
         status_time = time.time()
@@ -557,7 +572,7 @@ def main(stdscr, host):
         def worker():
             try:
                 unload_model(target_host, instance_id)
-                action_results.put(f"Unloaded {model_name}")
+                action_results.put(done_msg)
             except Exception as e:
                 action_results.put(f"Unload failed: {e}")
 
@@ -576,7 +591,8 @@ def main(stdscr, host):
     curses.init_pair(8, curses.COLOR_MAGENTA, -1)
     curses.init_pair(9, curses.COLOR_BLACK, curses.COLOR_GREEN)
 
-    curses.mousemask(curses.BUTTON1_CLICKED | curses.BUTTON1_DOUBLE_CLICKED)
+    curses.mousemask(curses.BUTTON1_CLICKED | curses.BUTTON1_DOUBLE_CLICKED |
+                     curses.BUTTON4_CLICKED | curses.BUTTON5_CLICKED)
     curses.mouseinterval(400)  # max ms between clicks of a double-click
 
     refresh_state()
@@ -660,6 +676,11 @@ def main(stdscr, host):
                 _, mx, my, _, bstate = curses.getmouse()
             except curses.error:
                 continue
+            if bstate & (curses.BUTTON4_CLICKED | curses.BUTTON5_CLICKED):
+                step = -1 if bstate & curses.BUTTON4_CLICKED else 1
+                if filtered:
+                    selected = max(0, min(len(filtered) - 1, selected + step))
+                continue
             h, _ = stdscr.getmaxyx()
             i = my - LIST_TOP
             if 0 <= i < h - LIST_TOP - 2:
@@ -693,6 +714,11 @@ def main(stdscr, host):
                 selected = max(0, selected - 1)
             elif ch == curses.KEY_DOWN or ch == ord("j"):
                 selected = min(len(filtered) - 1, selected + 1)
+            elif ch in (curses.KEY_NPAGE, curses.KEY_PPAGE):
+                if filtered:
+                    page = max(1, stdscr.getmaxyx()[0] - LIST_TOP - 3)
+                    step = page if ch == curses.KEY_NPAGE else -page
+                    selected = max(0, min(len(filtered) - 1, selected + step))
             elif 32 <= ch < 127:
                 search_query += chr(ch)
                 selected = 0
@@ -703,6 +729,11 @@ def main(stdscr, host):
             selected = max(0, selected - 1)
         elif ch == curses.KEY_DOWN or ch == ord("j"):
             selected = min(len(filtered) - 1, selected + 1)
+        elif ch in (curses.KEY_NPAGE, curses.KEY_PPAGE):
+            if filtered:
+                page = max(1, stdscr.getmaxyx()[0] - LIST_TOP - 3)
+                step = page if ch == curses.KEY_NPAGE else -page
+                selected = max(0, min(len(filtered) - 1, selected + step))
         elif ch == ord("/"):
             search_mode = True
             search_query = ""
@@ -712,6 +743,8 @@ def main(stdscr, host):
             direction = "largest first" if name_fn == "size" else ""
             status_msg = f"Sort: {name_fn} ({direction})" if direction else f"Sort: {name_fn}"
             status_time = time.time()
+        elif ch == ord("r"):
+            last_refresh = 0
         elif ch == ord("o"):
             server_options_screen(stdscr, cfg)
             new_host = get_current_server(cfg)

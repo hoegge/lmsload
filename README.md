@@ -42,10 +42,13 @@ The binary also lands in `dist/lmsload` (~15 MB). Rerun after code changes to re
 | Key              | Action                                       |
 |------------------|----------------------------------------------|
 | `Up` / `Down`    | Navigate the model list                       |
+| `PgUp` / `PgDn`  | Page through the model list                   |
 | `Enter`          | Load the selected model                       |
 | Double-click     | Load or unload the clicked model              |
+| Scroll wheel     | Move selection up/down                        |
 | `/`              | Enter live search mode                        |
 | `s`              | Cycle sort mode (unsorted → name → size)      |
+| `r`              | Refresh the model list from the server        |
 | `o`              | Open server options (switch/add/delete)       |
 | `u`              | Unload the selected model                     |
 | `q` / `Esc`      | Quit                                          |
@@ -69,9 +72,9 @@ Press `o` to manage LM Studio server connections:
 - **Live search** — filter models by name or key in real time
 - **Sorting** — toggle between unsorted, alphabetical, and by size
 - **Multi-server support** — manage multiple LM Studio servers and switch between them
-- **Mouse support** — click to select, double-click to load/unload
+- **Mouse support** — click to select, double-click to load/unload, scroll wheel to move selection
 - **Capability indicators** — color-coded badges for vision and tool-use capabilities
-- **Auto-refresh** — polls the server every 5 seconds to detect external changes
+- **Auto-refresh** — polls the server every 5 seconds; press `r` to refresh immediately
 - **Persistent config** — server list and current selection saved to `~/.config/lmsload/config.yaml`
 
 ## Config
