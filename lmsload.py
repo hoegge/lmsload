@@ -29,6 +29,7 @@ import json
 import yaml
 
 from pathlib import Path
+from urllib.parse import urlparse
 
 
 DEFAULT_HOST = "http://localhost:1234"
@@ -290,16 +291,26 @@ def server_options_screen(stdscr, cfg):
                 else:
                     addr = address.strip()
                     prt = port.strip() or "1234"
-                    if addr:
-                        url = f"http://{addr}:{prt}"
-                        if url not in servers:
-                            servers.append(url)
-                            cfg["current_index"] = len(servers) - 1
-                            status_msg = f"Added {url}"
-                        else:
-                            status_msg = "Server already in list"
-                    else:
+                    if not addr:
                         status_msg = "Address required"
+                        return
+                    if not prt.isdigit():
+                        status_msg = "Port must be a number"
+                        return
+                    url = normalize_server_url(addr)
+                    try:
+                        has_port = urlparse(url).port is not None
+                    except ValueError:
+                        status_msg = "Invalid address"
+                        return
+                    if not has_port:
+                        url = f"{url}:{prt}"
+                    if url not in servers:
+                        servers.append(url)
+                        cfg["current_index"] = len(servers) - 1
+                        status_msg = f"Added {url}"
+                    else:
+                        status_msg = "Server already in list"
                     return
             elif ch in (9, curses.KEY_DOWN):
                 if field == 0:
@@ -505,7 +516,7 @@ def main(stdscr, host):
         stdscr.refresh()
 
     def do_load(target):
-        """Load a model, showing progress, then refresh state from the server."""
+        """Load a model in the background so the UI stays responsive."""
         nonlocal loading, status_msg, status_time
         model_key = target.get("key", target.get("id", "unknown"))
         model_name = format_model_name(target)
@@ -517,19 +528,19 @@ def main(stdscr, host):
         loading = True
         status_msg = f"Loading {model_name}..."
         status_time = time.time()
-        draw(get_filtered())
-        try:
-            load_model(host, model_key)
-            status_msg = f"Loaded {model_name}"
-        except ConnectionError as e:
-            status_msg = f"Load failed: {e}"
-        finally:
-            loading = False
-            status_time = time.time()
-        refresh_state()
+        target_host = host
+
+        def worker():
+            try:
+                load_model(target_host, model_key)
+                action_results.put(f"Loaded {model_name}")
+            except Exception as e:
+                action_results.put(f"Load failed: {e}")
+
+        threading.Thread(target=worker, daemon=True).start()
 
     def do_unload(target):
-        """Unload the first loaded instance of a model, then refresh state."""
+        """Unload the first loaded instance of a model in the background."""
         nonlocal loading, status_msg, status_time
         instances = target.get("loaded_instances", [])
         if not instances:
@@ -537,21 +548,20 @@ def main(stdscr, host):
             status_time = time.time()
             return
         model_name = format_model_name(target)
+        instance_id = instances[0].get("id")
         loading = True
         status_msg = f"Unloading {model_name}..."
         status_time = time.time()
-        draw(get_filtered())
-        try:
-            instance_id = instances[0].get("id")
-            unload_model(host, instance_id)
-            loaded_instance_ids.discard(instance_id)
-            status_msg = f"Unloaded {model_name}"
-        except ConnectionError as e:
-            status_msg = f"Unload failed: {e}"
-        finally:
-            loading = False
-            status_time = time.time()
-        refresh_state()
+        target_host = host
+
+        def worker():
+            try:
+                unload_model(target_host, instance_id)
+                action_results.put(f"Unloaded {model_name}")
+            except Exception as e:
+                action_results.put(f"Unload failed: {e}")
+
+        threading.Thread(target=worker, daemon=True).start()
 
     # Initialize colors
     curses.start_color()
@@ -572,23 +582,26 @@ def main(stdscr, host):
     refresh_state()
     last_refresh = time.time()
     refresh_results = queue.Queue()
+    action_results = queue.Queue()
     refresh_in_progress = False
+    data_version = 0
 
     def start_background_refresh():
         """Fetch server state without blocking keyboard input."""
         nonlocal refresh_in_progress
-        if refresh_in_progress:
+        if refresh_in_progress or loading:
             return
 
         refresh_host = host
+        version = data_version
         refresh_in_progress = True
 
         def worker():
             try:
                 result = fetch_models(refresh_host)
-                refresh_results.put((refresh_host, result, None))
+                refresh_results.put((refresh_host, result, None, version))
             except Exception as e:
-                refresh_results.put((refresh_host, None, e))
+                refresh_results.put((refresh_host, None, e, version))
 
         threading.Thread(target=worker, daemon=True).start()
 
@@ -597,12 +610,12 @@ def main(stdscr, host):
         nonlocal models, loaded_instance_ids, status_msg, status_time
         nonlocal refresh_in_progress
         try:
-            refresh_host, result, error = refresh_results.get_nowait()
+            refresh_host, result, error, version = refresh_results.get_nowait()
         except queue.Empty:
             return
 
         refresh_in_progress = False
-        if refresh_host != host:
+        if refresh_host != host or version != data_version:
             return
         if error is not None:
             status_msg = f"Error: {error}"
@@ -610,9 +623,23 @@ def main(stdscr, host):
         else:
             models, loaded_instance_ids = result
 
+    def apply_action_result():
+        """Apply a completed load/unload result on the curses thread."""
+        nonlocal loading, status_msg, status_time, last_refresh, data_version
+        try:
+            message = action_results.get_nowait()
+        except queue.Empty:
+            return
+        loading = False
+        status_msg = message
+        status_time = time.time()
+        data_version += 1
+        last_refresh = 0
+
     while True:
+        apply_action_result()
         apply_background_refresh()
-        if time.time() - last_refresh > 5:
+        if not loading and time.time() - last_refresh > 5 and not refresh_in_progress:
             start_background_refresh()
             last_refresh = time.time()
 
