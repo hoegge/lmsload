@@ -1,3 +1,4 @@
+import email.message
 import io
 import json
 import urllib.error
@@ -72,7 +73,7 @@ def test_fetch_models_extracts_loaded_instance_ids(monkeypatch):
 def test_api_post_raises_on_http_error_with_body_detail(monkeypatch):
     def fake_urlopen(req, timeout=None):
         raise urllib.error.HTTPError(
-            req.full_url, 409, "Conflict", {}, io.BytesIO(b'{"error": "model not found"}')
+            req.full_url, 409, "Conflict", email.message.Message(), io.BytesIO(b'{"error": "model not found"}')
         )
 
     monkeypatch.setattr(lmsload.urllib.request, "urlopen", fake_urlopen)
@@ -82,7 +83,7 @@ def test_api_post_raises_on_http_error_with_body_detail(monkeypatch):
 
 def test_api_get_raises_on_http_error(monkeypatch):
     def fake_urlopen(req, timeout=None):
-        raise urllib.error.HTTPError(req.full_url, 500, "Internal Server Error", {}, None)
+        raise urllib.error.HTTPError(req.full_url, 500, "Internal Server Error", email.message.Message(), None)
 
     monkeypatch.setattr(lmsload.urllib.request, "urlopen", fake_urlopen)
     with pytest.raises(ConnectionError, match="HTTP 500"):
@@ -112,3 +113,37 @@ def test_format_loaded_status_lists_names_and_falls_back_to_ids():
     assert lmsload.format_loaded_status({"a:0"}, models) == "Loaded: A"
     assert lmsload.format_loaded_status(set(), models) == "No model loaded"
     assert lmsload.format_loaded_status({"ghost:1"}, models) == "Loaded: ghost:1"
+
+
+MODELS = [
+    {"key": "qwen-7b", "display_name": "Qwen", "size_bytes": 7},
+    {"key": "kimi-k2", "display_name": "Kimi", "size_bytes": 30},
+    {"key": "alpha", "size_bytes": None},
+]
+
+
+def sort_index(label):
+    return [mode[0] for mode in lmsload.SORT_MODES].index(label)
+
+
+def test_filter_and_sort_unsorted_keeps_server_order_and_copies():
+    result = lmsload.filter_and_sort(MODELS)
+    assert result == MODELS
+    assert result is not MODELS
+
+
+def test_filter_and_sort_matches_display_name_and_key_case_insensitively():
+    assert [m["key"] for m in lmsload.filter_and_sort(MODELS, "KIMI")] == ["kimi-k2"]
+    assert [m["key"] for m in lmsload.filter_and_sort(MODELS, "7b")] == ["qwen-7b"]
+    assert [m["key"] for m in lmsload.filter_and_sort(MODELS, "alp")] == ["alpha"]
+    assert lmsload.filter_and_sort(MODELS, "nomatch") == []
+
+
+def test_filter_and_sort_by_name():
+    result = lmsload.filter_and_sort(MODELS, sort_index=sort_index("name"))
+    assert [m["key"] for m in result] == ["alpha", "kimi-k2", "qwen-7b"]
+
+
+def test_filter_and_sort_by_size_largest_first_with_missing_size_last():
+    result = lmsload.filter_and_sort(MODELS, sort_index=sort_index("size"))
+    assert [m["key"] for m in result] == ["kimi-k2", "qwen-7b", "alpha"]

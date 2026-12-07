@@ -80,3 +80,11 @@ Press `o` to manage LM Studio server connections:
 ## Config
 
 Server settings are stored in `~/.config/lmsload/config.yaml`. The program will automatically migrate from the legacy `~/.config/lmsmc/config.yaml` location.
+
+## Development
+
+```bash
+uv run pytest        # unit tests
+uv run ruff check .  # lint
+uv run mypy          # type check
+```

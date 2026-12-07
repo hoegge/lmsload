@@ -80,13 +80,19 @@ def api_post(base_url, path, body=None, timeout=30):
         raise ConnectionError(f"Cannot reach {url}: {e.reason}")
 
 
+# (label, sort key, descending)
 SORT_MODES = [
-    ("unsorted", None),
-    ("name", lambda m: format_model_name(m).casefold()),
-    ("size", lambda m: m.get("size_bytes") or 0),
+    ("unsorted", None, False),
+    ("name", lambda m: format_model_name(m).casefold(), False),
+    ("size", lambda m: m.get("size_bytes") or 0, True),
 ]
 
 DEFAULT_SORT_INDEX = 0
+
+# ncurses reports each wheel notch as a button 4/5 *press*; no release follows,
+# so these never arrive as BUTTON4/5_CLICKED.
+WHEEL_UP = curses.BUTTON4_PRESSED
+WHEEL_DOWN = curses.BUTTON5_PRESSED
 
 
 def normalize_server_url(host):
@@ -127,6 +133,19 @@ def format_model_name(model):
     return display
 
 
+def filter_and_sort(models, query="", sort_index=DEFAULT_SORT_INDEX):
+    """Return the models whose name or key contains query, ordered by SORT_MODES[sort_index]."""
+    result = list(models)
+    if query:
+        q = query.casefold()
+        # format_model_name already includes the key whenever it differs from the display name
+        result = [m for m in result if q in format_model_name(m).casefold()]
+    _, sort_key, descending = SORT_MODES[sort_index]
+    if sort_key is not None:
+        result.sort(key=sort_key, reverse=descending)
+    return result
+
+
 def is_model_loaded(model, instance_ids):
     """Check if a model has any loaded instances."""
     for inst in model.get("loaded_instances", []):
@@ -162,7 +181,6 @@ def format_loaded_status(instance_ids, models):
 
 
 def format_size(model):
-
     """Format model size in GB with one decimal place."""
     size_bytes = model.get("size_bytes")
     if not size_bytes:
@@ -380,7 +398,7 @@ def main(stdscr, host):
         # Arrow keys arrive as multi-byte escape sequences. A very short delay
         # intermittently splits them, especially through tmux or SSH.
         curses.set_escdelay(250)
-    except AttributeError:  # Python < 3.9
+    except AttributeError:  # only exists on ncurses builds; windows-curses (PDCurses) lacks it
         pass
 
     help_line = "[/] Search [s] Sort [r] Refresh [o] Servers [Enter] Load [u] Unload [q] Quit"
@@ -392,9 +410,11 @@ def main(stdscr, host):
     search_query = ""
     sort_mode_index = DEFAULT_SORT_INDEX
     status_msg = ""
-    status_time = 0
+    status_time = 0.0
     loaded_instance_ids = set()
     loading = False
+    fetch_error = None  # message from the most recent failed model-list fetch
+    filtered: list[dict] = []
 
     # Load server config
     cfg = load_config()
@@ -404,22 +424,22 @@ def main(stdscr, host):
     else:
         host = normalize_server_url(host)
 
-    def get_filtered():
-        """Return filtered/sorted model list."""
-        filtered = list(models)
-        if search_query:
-            q = search_query.casefold()
-            filtered = [m for m in filtered if q in format_model_name(m).casefold() or q in m.get("key", "").casefold()]
-        _, sort_key = SORT_MODES[sort_mode_index]
-        if len(filtered) > 1 and sort_key is not None:
-            filtered.sort(key=sort_key, reverse=sort_mode_index == 2)
-        return filtered
+    def move_selection(delta):
+        """Move the selection by delta rows, clamped to the visible list."""
+        nonlocal selected
+        if filtered:
+            selected = max(0, min(len(filtered) - 1, selected + delta))
+
+    def page_size():
+        return max(1, stdscr.getmaxyx()[0] - LIST_TOP - 3)
 
     def refresh_state():
-        nonlocal models, loaded_instance_ids, status_msg, status_time
+        nonlocal models, loaded_instance_ids, status_msg, status_time, fetch_error
         try:
             models, loaded_instance_ids = fetch_models(host)
+            fetch_error = None
         except Exception as e:
+            fetch_error = str(e)
             status_msg = f"Error: {e}"
             status_time = time.time()
 
@@ -449,8 +469,8 @@ def main(stdscr, host):
         list_height = h - list_start - 2
 
         if list_height > 0 and not loading:
-            sort_name_fn, _ = SORT_MODES[sort_mode_index]
-            label = f" Models ({len(filtered)}): [{sort_name_fn}]"
+            sort_label = SORT_MODES[sort_mode_index][0]
+            label = f" Models ({len(filtered)}): [{sort_label}]"
             if search_mode:
                 label += f" [/{search_query}]"
             stdscr.addnstr(list_start - 1, 0, label, w - 1)
@@ -499,13 +519,16 @@ def main(stdscr, host):
                             stdscr.attroff(curses.color_pair(cp) | curses.A_BOLD)
                         col += len(cap_label) + 2
             else:
-                hint = ""
-                if not models:
-                    hint = "No models found on server"
+                hint = []
+                if not models and fetch_error:
+                    # Without this an unreachable server would read as "No models found"
+                    hint = [fetch_error, "Press [r] to retry or [o] to choose another server"]
+                elif not models:
+                    hint = ["No models found on server"]
                 elif search_query:
-                    hint = "No models match your search"
-                if hint and not (status_msg and time.time() - status_time < 3):
-                    stdscr.addnstr(list_start, 1, hint, w - 3)
+                    hint = ["No models match your search"]
+                for i, text in enumerate(hint[:list_height]):
+                    stdscr.addnstr(list_start + i, 1, text, w - 3)
 
         # Status / help line
         if status_msg and (time.time() - status_time < 3):
@@ -589,14 +612,13 @@ def main(stdscr, host):
     curses.init_pair(8, curses.COLOR_MAGENTA, -1)
     curses.init_pair(9, curses.COLOR_BLACK, curses.COLOR_GREEN)
 
-    curses.mousemask(curses.BUTTON1_CLICKED | curses.BUTTON1_DOUBLE_CLICKED |
-                     curses.BUTTON4_CLICKED | curses.BUTTON5_CLICKED)
+    curses.mousemask(curses.BUTTON1_CLICKED | curses.BUTTON1_DOUBLE_CLICKED | WHEEL_UP | WHEEL_DOWN)
     curses.mouseinterval(400)  # max ms between clicks of a double-click
 
     refresh_state()
     last_refresh = time.time()
-    refresh_results = queue.Queue()
-    action_results = queue.Queue()
+    refresh_results: queue.Queue[tuple] = queue.Queue()
+    action_results: queue.Queue[str] = queue.Queue()
     refresh_in_progress = False
     data_version = 0
 
@@ -622,7 +644,7 @@ def main(stdscr, host):
     def apply_background_refresh():
         """Apply completed refreshes on the curses thread."""
         nonlocal models, loaded_instance_ids, status_msg, status_time
-        nonlocal refresh_in_progress
+        nonlocal refresh_in_progress, fetch_error
         try:
             refresh_host, result, error, version = refresh_results.get_nowait()
         except queue.Empty:
@@ -632,10 +654,12 @@ def main(stdscr, host):
         if refresh_host != host or version != data_version:
             return
         if error is not None:
+            fetch_error = str(error)
             status_msg = f"Error: {error}"
             status_time = time.time()
         else:
             models, loaded_instance_ids = result
+            fetch_error = None
 
     def apply_action_result():
         """Apply a completed load/unload result on the curses thread."""
@@ -648,7 +672,7 @@ def main(stdscr, host):
         status_msg = message
         status_time = time.time()
         data_version += 1
-        last_refresh = 0
+        last_refresh = 0.0
 
     while True:
         apply_action_result()
@@ -657,7 +681,7 @@ def main(stdscr, host):
             start_background_refresh()
             last_refresh = time.time()
 
-        filtered = get_filtered()
+        filtered = filter_and_sort(models, search_query, sort_mode_index)
         if filtered:
             selected = max(0, min(selected, len(filtered) - 1))
 
@@ -674,10 +698,8 @@ def main(stdscr, host):
                 _, mx, my, _, bstate = curses.getmouse()
             except curses.error:
                 continue
-            if bstate & (curses.BUTTON4_CLICKED | curses.BUTTON5_CLICKED):
-                step = -1 if bstate & curses.BUTTON4_CLICKED else 1
-                if filtered:
-                    selected = max(0, min(len(filtered) - 1, selected + step))
+            if bstate & (WHEEL_UP | WHEEL_DOWN):
+                move_selection(-1 if bstate & WHEEL_UP else 1)
                 continue
             h, _ = stdscr.getmaxyx()
             i = my - LIST_TOP
@@ -708,15 +730,15 @@ def main(stdscr, host):
             elif ch in (curses.KEY_BACKSPACE, 127, 8):
                 search_query = search_query[:-1]
                 selected = 0
-            elif ch == curses.KEY_UP or ch == ord("k"):
-                selected = max(0, selected - 1)
-            elif ch == curses.KEY_DOWN or ch == ord("j"):
-                selected = min(len(filtered) - 1, selected + 1)
-            elif ch in (curses.KEY_NPAGE, curses.KEY_PPAGE):
-                if filtered:
-                    page = max(1, stdscr.getmaxyx()[0] - LIST_TOP - 3)
-                    step = page if ch == curses.KEY_NPAGE else -page
-                    selected = max(0, min(len(filtered) - 1, selected + step))
+            # Only arrow keys navigate here: k/j must stay typeable in the query
+            elif ch == curses.KEY_UP:
+                move_selection(-1)
+            elif ch == curses.KEY_DOWN:
+                move_selection(1)
+            elif ch == curses.KEY_PPAGE:
+                move_selection(-page_size())
+            elif ch == curses.KEY_NPAGE:
+                move_selection(page_size())
             elif 32 <= ch < 127:
                 search_query += chr(ch)
                 selected = 0
@@ -724,25 +746,23 @@ def main(stdscr, host):
         elif ch == ord("q") or ch == 27:
             break
         elif ch == curses.KEY_UP or ch == ord("k"):
-            selected = max(0, selected - 1)
+            move_selection(-1)
         elif ch == curses.KEY_DOWN or ch == ord("j"):
-            selected = min(len(filtered) - 1, selected + 1)
-        elif ch in (curses.KEY_NPAGE, curses.KEY_PPAGE):
-            if filtered:
-                page = max(1, stdscr.getmaxyx()[0] - LIST_TOP - 3)
-                step = page if ch == curses.KEY_NPAGE else -page
-                selected = max(0, min(len(filtered) - 1, selected + step))
+            move_selection(1)
+        elif ch == curses.KEY_PPAGE:
+            move_selection(-page_size())
+        elif ch == curses.KEY_NPAGE:
+            move_selection(page_size())
         elif ch == ord("/"):
             search_mode = True
             search_query = ""
         elif ch == ord("s"):
             sort_mode_index = (sort_mode_index + 1) % len(SORT_MODES)
-            name_fn, _ = SORT_MODES[sort_mode_index]
-            direction = "largest first" if name_fn == "size" else ""
-            status_msg = f"Sort: {name_fn} ({direction})" if direction else f"Sort: {name_fn}"
+            sort_label, _, descending = SORT_MODES[sort_mode_index]
+            status_msg = f"Sort: {sort_label} (largest first)" if descending else f"Sort: {sort_label}"
             status_time = time.time()
         elif ch == ord("r"):
-            last_refresh = 0
+            last_refresh = 0.0
         elif ch == ord("o"):
             server_options_screen(stdscr, cfg)
             new_host = get_current_server(cfg)

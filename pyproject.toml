@@ -11,8 +11,10 @@ dependencies = [
 
 [dependency-groups]
 dev = [
+    "mypy>=2.4.1",
     "pytest",
     "ruff",
+    "types-pyyaml>=6.0.12.20261206",
 ]
 
 [tool.pytest.ini_options]
@@ -23,3 +25,8 @@ line-length = 120
 
 [tool.ruff.lint]
 select = ["E", "F", "W"]
+
+[tool.mypy]
+files = ["lmsload.py", "tests"]
+# The code is unannotated; still type-check function bodies
+check_untyped_defs = true
