@@ -38,6 +38,17 @@ CONFIG_FILE = CONFIG_DIR / "config.yaml"
 LEGACY_CONFIG_FILE = Path.home() / ".config" / "lmsmc" / "config.yaml"  # pre-rename location
 
 
+def _http_error_detail(exc):
+    """Best-effort error description from an HTTPError response body."""
+    try:
+        body = json.loads(exc.read().decode())
+    except Exception:
+        return exc.reason or ""
+    if isinstance(body, dict) and "error" in body:
+        return str(body["error"])
+    return str(body)
+
+
 def api_get(base_url, path, timeout=5):
     """GET request to the LM Studio API."""
     url = f"{base_url}{path}"
@@ -45,6 +56,8 @@ def api_get(base_url, path, timeout=5):
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             return json.loads(resp.read().decode())
+    except urllib.error.HTTPError as e:
+        raise ConnectionError(f"HTTP {e.code}: {_http_error_detail(e)}")
     except urllib.error.URLError as e:
         raise ConnectionError(f"Cannot reach {url}: {e.reason}")
 
@@ -59,10 +72,7 @@ def api_post(base_url, path, body=None, timeout=30):
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             return json.loads(resp.read().decode())
     except urllib.error.HTTPError as e:
-        try:
-            return json.loads(e.read().decode())
-        except Exception:
-            raise ConnectionError(f"HTTP {e.code}: {e.reason}")
+        raise ConnectionError(f"HTTP {e.code}: {_http_error_detail(e)}")
     except urllib.error.URLError as e:
         raise ConnectionError(f"Cannot reach {url}: {e.reason}")
 
@@ -397,10 +407,9 @@ def main(stdscr, host):
         nonlocal models, loaded_instance_ids, status_msg, status_time
         try:
             models, loaded_instance_ids = fetch_models(host)
-        except ConnectionError as e:
+        except Exception as e:
             status_msg = f"Error: {e}"
             status_time = time.time()
-            models = []
 
     def draw(filtered):
         nonlocal scroll_offset
@@ -578,7 +587,7 @@ def main(stdscr, host):
             try:
                 result = fetch_models(refresh_host)
                 refresh_results.put((refresh_host, result, None))
-            except ConnectionError as e:
+            except Exception as e:
                 refresh_results.put((refresh_host, None, e))
 
         threading.Thread(target=worker, daemon=True).start()
@@ -598,7 +607,6 @@ def main(stdscr, host):
         if error is not None:
             status_msg = f"Error: {error}"
             status_time = time.time()
-            models = []
         else:
             models, loaded_instance_ids = result
 
@@ -683,6 +691,8 @@ def main(stdscr, host):
             if new_host != host:
                 host = new_host
                 selected = 0
+                models = []
+                loaded_instance_ids = set()
                 refresh_state()
         elif ch in (10, 13):
             if filtered and not loading:
