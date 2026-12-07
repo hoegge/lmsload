@@ -1,10 +1,25 @@
 [project]
 name = "lmsload"
 version = "0.1.0"
-description = "Add your description here"
+description = "Terminal UI to browse, load, and unload models from an LM Studio server"
 readme = "README.md"
 requires-python = ">=3.13"
 dependencies = [
     "pyyaml",
     "windows-curses; sys_platform == 'win32'",
 ]
+
+[dependency-groups]
+dev = [
+    "pytest",
+    "ruff",
+]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+
+[tool.ruff]
+line-length = 120
+
+[tool.ruff.lint]
+select = ["E", "F", "W"]

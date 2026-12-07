@@ -4,7 +4,7 @@ A terminal UI to browse, load, and unload models from a local LM Studio server.
 
 ## Requirements
 
-- Python 3.8+
+- Python 3.13+
 - `pyyaml` (`pip install pyyaml`)
 - An LM Studio instance running with the local server enabled (default: `http://localhost:1234`)
 

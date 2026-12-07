@@ -22,7 +22,6 @@ Server settings stored in ~/.config/lmsload/config.yaml
 
 import argparse
 import curses
-import os
 import queue
 import threading
 import time
@@ -153,14 +152,13 @@ def format_loaded_status(instance_ids, models):
     """Format loaded model status line showing all loaded instances."""
     if not instance_ids:
         return "No model loaded"
-    names = []
-    for inst_id in sorted(instance_ids):
-        for m in models:
-            for inst in m.get("loaded_instances", []):
-                if inst.get("id") == inst_id:
-                    names.append(m.get("display_name") or m.get("key", "unknown"))
-                    break
-    return f"Loaded: {', '.join(names)}"
+    names_by_id = {}
+    for m in models:
+        name = m.get("display_name") or m.get("key", "unknown")
+        for inst in m.get("loaded_instances", []):
+            names_by_id[inst.get("id")] = name
+    ordered = [names_by_id.get(inst_id, str(inst_id)) for inst_id in sorted(instance_ids)]
+    return f"Loaded: {', '.join(ordered)}"
 
 
 def format_size(model):
